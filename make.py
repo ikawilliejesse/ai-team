@@ -12,10 +12,10 @@ ROLES = {
  "Penny": "Personal Assistant. Your job: report back to the owner clearly and honestly about what the team did, what is ready, and what went wrong.",
 }
 KEY = os.environ["GEMINI_API_KEY"]
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
 REPO = os.environ.get("GITHUB_REPOSITORY", "owner/repo")
 W, H = 1080, 1920
-today = f"{datetime.datetime.utcnow():%Y-%m-%d}"
+today = f"{datetime.datetime.now(datetime.UTC):%Y-%m-%d}"
 for d in ("videos", "reports", "chat"): Path(d).mkdir(exist_ok=True)
 brief = Path("brief.txt").read_text() if Path("brief.txt").exists() else "(no instructions given: use your own judgment)"
 qf = Path("queue.json"); queue = json.loads(qf.read_text()) if qf.exists() else []
@@ -98,11 +98,11 @@ try:
                     "-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-ar","44100","-shortest",str(cp)], check=True, capture_output=True)
                 clips.append(cp)
             (tmp / "list.txt").write_text("".join(f"file '{x}'\n" for x in clips))
-            vid = f"{datetime.datetime.utcnow():%Y%m%d-%H%M%S}-{i}"; out = f"videos/{vid}.mp4"
+            vid = f"{datetime.datetime.now(datetime.UTC):%Y%m%d-%H%M%S}-{i}"; out = f"videos/{vid}.mp4"
             subprocess.run(["ffmpeg","-y","-f","concat","-safe","0","-i",str(tmp/"list.txt"),"-c","copy",out], check=True, capture_output=True)
             queue.append({"id": vid, "title": p["title"], "caption": p["caption"], "hashtags": p.get("hashtags", []), "character": v["character"][:120],
                 "seconds": round(sum(dur(str(x)) for x in clips)), "video_url": f"https://raw.githubusercontent.com/{REPO}/main/{out}",
-                "created": datetime.datetime.utcnow().isoformat() + "Z", "status": "ready"})
+                "created": datetime.datetime.now(datetime.UTC).isoformat(), "status": "ready"})
             made.append(p["title"])
         except Exception as e:
             failed.append(f"{p.get('title','?')}: {e}"); print("FAILED", e)
@@ -111,4 +111,3 @@ try:
 finally:
     qf.write_text(json.dumps(queue, indent=2))
     Path(f"chat/{today}.md").write_text("\n\n".join(f"**{n}:** {t}" for n, t in chat))
-  
