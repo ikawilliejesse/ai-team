@@ -26,4 +26,5 @@ jobs:
           git add -A
           git diff --cached --quiet || (git commit -m "Team update" && git push)
       - if: failure()
-        run: curl -s -H "Title: Team run crashed" -d "The workflow failed before the team could report. Open GitHub, Actions tab, to see why." "https://ntfy.sh/${{ secrets.NTFY_TOPIC }}"
+        run: |
+          curl -s -H "Title: Team run crashed" -d "The workflow failed before the team could report. Open GitHub, Actions tab, to see why." "https://ntfy.sh/${{ secrets.NTFY_TOPIC }}"
