@@ -12,7 +12,7 @@ ROLES = {
  "Penny": "Personal Assistant. Your job: report back to the owner clearly and honestly about what the team did, what is ready, and what went wrong.",
 }
 KEY = os.environ["GEMINI_API_KEY"]
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
+MODELS = [os.environ.get("GEMINI_MODEL", "gemini-flash-latest"), "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
 REPO = os.environ.get("GITHUB_REPOSITORY", "owner/repo")
 W, H = 1080, 1920
 today = f"{datetime.datetime.now(datetime.UTC):%Y-%m-%d}"
@@ -29,9 +29,9 @@ def ask(name, task, ctx=""):
     prompt = (f"You are {name}, {ROLES[name]}\n\nOWNER'S INSTRUCTIONS (follow them, they override your defaults):\n{brief}\n\n"
               f"TEAM CHAT SO FAR:\n{transcript or '(none yet)'}\n\n{ctx}\n\nYOUR TASK NOW: {task}\n\n"
               'Reply ONLY as JSON. Always include "say": 1-3 sentences to your teammates in your own voice, addressing them by name where useful. Other fields as the task requires.')
-    for i in range(5):
+    for i in range(12):
         try:
-            r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
+            r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{MODELS[i % len(MODELS)]}:generateContent",
                 headers={"x-goog-api-key": KEY, "Content-Type": "application/json"},
                 json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json"}}, timeout=120)
             r.raise_for_status()
@@ -39,7 +39,7 @@ def ask(name, task, ctx=""):
             out = json.loads(re.sub(r"^```json|```$", "", t.strip()))
             say(name, out.get("say", "")); return out
         except Exception as e:
-            print("retry:", e); time.sleep(15 * (i + 1))
+            print("retry:", e); time.sleep(min(60, 8 * (i + 1)))
     raise RuntimeError(f"{name} could not get an answer from Gemini")
 
 def get_image(prompt, seed):
