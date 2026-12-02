@@ -15,11 +15,20 @@ KEY = os.environ["GEMINI_API_KEY"]
 MODELS = [os.environ.get("GEMINI_MODEL", "gemini-flash-latest"), "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
 REPO = os.environ.get("GITHUB_REPOSITORY", "owner/repo")
 W, H = 1080, 1920
-today = f"{datetime.datetime.now(datetime.UTC):%Y-%m-%d}"
+today = f"{datetime.datetime.now(datetime.UTC):%Y-%m-%d_%H%M}"
 for d in ("videos", "reports", "chat"): Path(d).mkdir(exist_ok=True)
 brief = Path("brief.txt").read_text() if Path("brief.txt").exists() else "(no instructions given: use your own judgment)"
 qf = Path("queue.json"); queue = json.loads(qf.read_text()) if qf.exists() else []
 chat = []
+made, failed, crash = [], [], None
+
+def notify(title, body):
+    t = os.environ.get("NTFY_TOPIC")
+    if not t: return
+    try: requests.post("https://ntfy.sh/" + t, data=body.encode("utf-8"), headers={"Title": title}, timeout=20)
+    except Exception as e: print("notify failed:", e)
+
+notify("Team started", "Your team has started work. You will get a report when they finish.")
 
 def say(name, text):
     chat.append((name, text)); print(f"{name}: {text}")
@@ -43,14 +52,14 @@ def ask(name, task, ctx=""):
     raise RuntimeError(f"{name} could not get an answer from Gemini")
 
 def get_image(prompt, seed):
-    for i in range(5):
+    for i in range(7):
         try:
             r = requests.get("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt[:900]),
                 params={"width": W, "height": H, "nologo": "true", "seed": seed}, timeout=120)
             if r.ok and r.headers.get("content-type", "").startswith("image"):
-                return Image.open(io.BytesIO(r.content)).convert("RGB").resize((W, H))
+                im = Image.open(io.BytesIO(r.content)).convert("RGB").resize((W, H)); time.sleep(4); return im
         except Exception as e: print("image retry:", e)
-        time.sleep(10 * (i + 1))
+        time.sleep(15 * (i + 1))
     raise RuntimeError("image generation failed; skipped so no video goes out without its character")
 
 def caption_on(img, text):
@@ -108,6 +117,15 @@ try:
             failed.append(f"{p.get('title','?')}: {e}"); print("FAILED", e)
     pn = ask("Penny", 'Write the owner a short plain-text report of what the team did today. Return {"say","report":"..."}', f"MADE: {made}\nFAILED: {failed}\nSTRATEGY: {m.get('strategy','')}")
     Path(f"reports/{today}.md").write_text(pn.get("report", ""))
+except Exception as e:
+    crash = f"{type(e).__name__}: {e}"; print("RUN STOPPED:", crash)
 finally:
     qf.write_text(json.dumps(queue, indent=2))
     Path(f"chat/{today}.md").write_text("\n\n".join(f"**{n}:** {t}" for n, t in chat))
+    status = "FAILED" if (crash or not made) else ("PARTLY OK" if failed else "SUCCESS")
+    lines = [f"Status: {status}", f"Videos ready: {len(made)}"] + [f"- {t}" for t in made]
+    if failed: lines += ["Failed (and why):"] + [f"- {x[:220]}" for x in failed]
+    if crash: lines.append(f"Run stopped early: {crash[:300]}")
+    summary = "\n".join(lines)
+    Path(f"reports/{today}-status.md").write_text(summary)
+    notify(f"Team run: {status}", summary)
