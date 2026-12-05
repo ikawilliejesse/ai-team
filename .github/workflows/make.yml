@@ -8,18 +8,23 @@ permissions:
 jobs:
   make:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - run: pip install edge-tts pillow requests
+      - run: pip install edge-tts pillow requests gradio_client
       - run: python make.py
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_T2V_SPACE: ${{ secrets.HF_T2V_SPACE }}
+          HF_MUSIC_SPACE: ${{ secrets.HF_MUSIC_SPACE }}
+          MAX_VIDEOS: "1"   # first test: one video. Change to "2" later.
       - run: |
           git config user.name "ai-team"
           git config user.email "ai-team@users.noreply.github.com"
