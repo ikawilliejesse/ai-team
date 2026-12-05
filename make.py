@@ -307,4 +307,4 @@ def transcribe(path):
     return vindex[key]
 
 def pick_voices(n):
-    files = [f for f in Path("voices").rglob("*") if f.suffix.low
+    files = [f for f in Path("voices").rglob("*") if f.suffix.low]
