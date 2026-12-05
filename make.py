@@ -35,17 +35,21 @@ def say(name, text):
     chat.append((name, text)); print(f"{name}: {text}")
 
 def gemini_parts(parts, tries=10):
+    last = ""
     for i in range(tries):
         try:
             r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{MODELS[i % len(MODELS)]}:generateContent",
                 headers={"x-goog-api-key": KEY, "Content-Type": "application/json"},
                 json={"contents": [{"parts": parts}], "generationConfig": {"responseMimeType": "application/json"}}, timeout=180)
-            r.raise_for_status()
+            if not r.ok: raise RuntimeError(f"HTTP {r.status_code}: {r.text[:160]}")
             t = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-            return json.loads(re.sub(r"^\x60\x60\x60json|\x60\x60\x60$", "", t.strip()))
+            try: return json.loads(t)
+            except Exception:
+                s, e = t.find("{"), t.rfind("}")
+                return json.loads(t[s:e + 1])
         except Exception as e:
-            print("retry:", e); time.sleep(min(60, 8 * (i + 1)))
-    raise RuntimeError("Gemini did not answer")
+            last = f"{type(e).__name__}: {str(e)[:200]}"; print("retry:", last); time.sleep(min(60, 8 * (i + 1)))
+    raise RuntimeError("Gemini did not answer. Last problem: " + last)
 
 def ask(name, task, ctx=""):
     transcript = "\n".join(f"{n}: {t}" for n, t in chat[-12:])
@@ -303,8 +307,4 @@ def transcribe(path):
     return vindex[key]
 
 def pick_voices(n):
-    files = [f for f in Path("voices").rglob("*") if f.suffix.lower() in VOICE_EXT] if Path("voices").exists() else []
-    if not files: return {}
-    fresh = [f for f in files if f.as_posix() not in vused]
-    if not fresh: vused.clear(); fresh = files
-    random.shuffle(fres
+    files = [f for f in Path("voices").rglob("*") if f.suffix.low
