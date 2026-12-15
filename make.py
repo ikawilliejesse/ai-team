@@ -308,3 +308,110 @@ def transcribe(path):
 
 def pick_voices(n):
     files = [f for f in Path("voices").rglob("*") if f.suffix.low]
+    files = [f for f in Path("voices").rglob("*") if f.suffix.lower() in VOICE_EXT]
+    fresh = [f for f in files if f.as_posix() not in vused]
+    if files and not fresh:
+        vused.clear(); fresh = list(files)
+    random.shuffle(fresh); out = []
+    for f in fresh:
+        if len(out) >= n: break
+        try: out.append({"file": f, **transcribe(f)})
+        except Exception as e: notes.append(f"voice {f.name} skipped: {str(e)[:100]}")
+    if Path("voices").exists(): vindex_f.write_text(json.dumps(vindex, indent=1))
+    return out
+
+# ---- The team's day ----
+MAX_VIDEOS = int(os.environ.get("MAX_VIDEOS") or 1)
+TTS_VOICE = os.environ.get("VOICE") or "en-NG-EzinneNeural"
+
+def fit(lst, n, default=""):
+    lst = list(lst or [])
+    return (lst + [default] * n)[:n]
+
+def why(e):
+    s = f"{type(e).__name__}: {str(e)[:160]}"
+    err = getattr(e, "stderr", None)
+    if err: s += " | " + err.decode(errors="ignore")[-200:]
+    return s
+
+mode = "hf" if HF else ("stock" if PEX else "stills")
+cands = []
+try:
+    cands = pick_voices(MAX_VIDEOS * 2)
+    vtxt = "\n".join(f"- {c['file'].as_posix()} ({c['gender']}, {round(c['dur'])}s): {c['text'][:200]}" for c in cands) or "(none: use text-to-speech)"
+    maya = ask("Maya", "Write today's marketing strategy. Decide how many videos to make (1 to %d). JSON: {\"say\":\"...\",\"strategy\":\"...\",\"videos\":1,\"instructions_for_cole\":\"...\"}" % MAX_VIDEOS)
+    n = max(1, min(MAX_VIDEOS, int(maya.get("videos") or 1)))
+    cole = ask("Cole", "Plan exactly %d video(s) of 30 to 45 seconds. If a recorded voiceover fits, put its file path in voice_file (each file can be used once); otherwise leave voice_file empty and write the narration yourself. JSON: {\"say\":\"...\",\"videos\":[{\"title\":\"...\",\"caption\":\"...\",\"hashtags\":[\"#tag\"],\"voice_file\":\"\",\"scenes\":[{\"narration\":\"words spoken (empty if a recording is used)\",\"caption\":\"short on-screen text\",\"shot\":\"what we see\"}]}]}" % n,
+               "STRATEGY FROM MAYA:\n" + str(maya.get("strategy", "")) + "\n" + str(maya.get("instructions_for_cole", "")) + "\n\nRECORDED VOICEOVERS AVAILABLE:\n" + vtxt)
+    plans = (cole.get("videos") or [])[:n]
+    if not plans: raise RuntimeError("Cole made no video plans")
+    used_voice = set()
+    for k, p in enumerate(plans):
+        title = str(p.get("title") or f"video {k + 1}")
+        try:
+            p["title"] = title; p["caption"] = str(p.get("caption") or title)
+            vf = str(p.get("voice_file") or "").strip()
+            entry = next((c for c in cands if c["file"].as_posix() == vf and vf not in used_voice), None)
+            scenes = p.get("scenes") or [{"narration": "", "caption": title, "shot": "real estate"}]
+            beats = entry["beats"] if entry else None
+            nsc = min(8, len(beats) if entry else len(scenes))
+            if entry: used_voice.add(vf)
+            narr = fit([s.get("narration") or s.get("caption") or "" for s in scenes], nsc)
+            if not entry and not any(narr): raise RuntimeError("no narration and no recording")
+            caps = fit([s.get("caption", "") for s in scenes], nsc)
+            vera = ask("Vera", "Create a NEW character and setting for the video '%s' (the character appears in every shot). Give exactly %d items in each list, one per scene: image_prompts (vertical 9:16 photo style, same character every time), search_queries (2 to 3 words for real stock footage), motion_prompts (short camera or movement description). Scenes: %s. JSON: {\"say\":\"...\",\"character\":\"...\",\"setting\":\"...\",\"image_prompts\":[],\"search_queries\":[],\"motion_prompts\":[]}" % (title, nsc, json.dumps([s.get("shot", "") for s in scenes])))
+            v = dict(vera); v["character"] = str(v.get("character", "")); v["setting"] = str(v.get("setting") or "real estate")
+            v["search_queries"] = fit(v.get("search_queries"), nsc, v["setting"]); v["motion_prompts"] = fit(v.get("motion_prompts"), nsc)
+            prompts = [f"{v['character']}, {x or v['setting']}, vertical photo" for x in fit(v.get("image_prompts"), nsc)]
+            kai = ask("Kai", "Choose the background music style for the video '%s' (a few words, or \"none\"). JSON: {\"say\":\"...\",\"music\":\"...\"}" % title)
+            tmp = Path(tempfile.mkdtemp()); imgs = []; used = set(); clips = []
+            for j in range(nsc):
+                q = v["search_queries"][j]
+                if mode == "stock":
+                    o = tmp / f"s{j}.mp4"; pexels_clip(q, v["setting"], used, str(o)); imgs.append(o)
+                elif mode == "hf":
+                    o = tmp / f"i{j}.png"; imgs.append(o if hf_image_for(prompts[j], q, str(o)) else None)
+                else:
+                    o = tmp / f"i{j}.png"; get_image(prompts[j], random.randint(1, 99999)).save(o); imgs.append(o)
+            for j in range(nsc):
+                ctext = caps[j] or (beats[j]["text"][:60] if entry else "")
+                if entry:
+                    need = max(1.5, beats[j]["end"] - beats[j]["start"])
+                else:
+                    ap = tmp / f"a{j}.mp3"; asyncio.run(tts(narr[j], str(ap), TTS_VOICE)); need = dur(str(ap)) + 0.3
+                src = make_src(mode, imgs, j, need, j, v, prompts, tmp)
+                capp = tmp / f"c{j}.png"; im = Image.new("RGBA", (W, H), (0, 0, 0, 0)); caption_on(im, ctext); im.save(capp)
+                cp = tmp / f"c{j}.mp4"
+                if entry: overlay_silent(src, capp, need, cp)
+                else: overlay_clip(src, capp, ap, cp)
+                clips.append(cp)
+            music = get_music(str(kai.get("music") or "none"))
+            finalize(k, p, v, tmp, clips, mode == "stock", music, entry["file"] if entry else None)
+            if entry: vused.append(vf)
+            shutil.rmtree(tmp, ignore_errors=True)
+        except Exception as e:
+            failed.append(f"{title}: {why(e)}"); print("video failed:", why(e))
+except Exception as e:
+    crash = why(e); print("run stopped:", crash)
+
+# ---- Penny reports ----
+facts = f"Videos made: {made}\nFailed: {failed}\nRun stopped early: {crash}\nNotes: {notes}"
+report = ""
+try:
+    pen = ask("Penny", "Write a short, honest report to the owner about today. JSON: {\"say\":\"...\",\"report\":\"markdown text\"}", "FACTS:\n" + facts)
+    report = str(pen.get("report") or "")
+except Exception as e: print("Penny could not write:", e)
+if not report: report = "# Report\n\n" + facts
+status = "SUCCESS" if made and not failed and not crash else ("PARTLY OK" if made else "FAILED")
+lines = [f"Status: {status}", f"Videos ready: {len(made)}"]
+if crash: lines.append("Run stopped early: " + crash)
+for f in failed: lines.append("Failed: " + f)
+lines.append(f"Tools: mode={mode}; HF tokens={len(HF_TOKENS)}; Pexels={'yes' if PEX else 'no'}; voices found={len(cands)}; music space={'yes' if HF_MUS else 'no'}")
+for nt in notes: lines.append("Note: " + nt)
+Path(f"reports/{today}.md").write_text(report)
+Path(f"reports/{today}-status.md").write_text("\n".join(lines))
+Path(f"chat/{today}.md").write_text("\n\n".join(f"**{a}:** {b}" for a, b in chat))
+qf.write_text(json.dumps(queue, indent=2))
+vused_f.write_text(json.dumps(vused))
+notify("Team finished", f"{status}: {len(made)} video(s) ready.")
+print("\n".join(lines))
