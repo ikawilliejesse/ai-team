@@ -1,7 +1,7 @@
 name: Team makes videos
 on:
   schedule:
-    - cron: "0 2 * * *"   # 03:00 Lagos time, videos ready before the 13:00 post
+    - cron: "30 0 * * *"   # 03:00 Lagos time, videos ready before the 13:00 post
   workflow_dispatch:
 permissions:
   contents: write
