@@ -21,6 +21,8 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          TEAM_MODE: stock
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_T2V_SPACE: ${{ secrets.HF_T2V_SPACE }}
           HF_MUSIC_SPACE: ${{ secrets.HF_MUSIC_SPACE }}
