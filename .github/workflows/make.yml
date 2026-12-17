@@ -1,7 +1,7 @@
 name: Team makes videos
 on:
   schedule:
-    - cron: "0 7 * * *"   # 08:00 Lagos time, daytime only
+    - cron: "0 2 * * *"   # 03:00 Lagos time, videos ready before the 13:00 post
   workflow_dispatch:
 permissions:
   contents: write
@@ -26,7 +26,7 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_T2V_SPACE: ${{ secrets.HF_T2V_SPACE }}
           HF_MUSIC_SPACE: ${{ secrets.HF_MUSIC_SPACE }}
-          MAX_VIDEOS: "1"   # first test: one video. Change to "2" later.
+          MAX_VIDEOS: "3"
       - run: |
           git config user.name "ai-team"
           git config user.email "ai-team@users.noreply.github.com"
