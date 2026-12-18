@@ -139,12 +139,11 @@ def finalize(i, p, v, tmp, clips, stock, music=None, voice=None):
         subprocess.run(["ffmpeg","-y","-i",out,"-stream_loop","-1","-i",str(music),"-filter_complex","[1:a]volume=0.12[m];[0:a][m]amix=inputs=2:duration=first:normalize=0[a]",
             "-map","0:v","-map","[a]","-c:v","copy","-c:a","aac","-shortest",str(mixed)], check=True, capture_output=True)
         shutil.copy(mixed, out)
-    queue.append({"id": vid, "title": p["title"], "caption": p["caption"] + ("\n\nFootage via Pexels" if stock else ""), "hashtags": p.get("hashtags", []), "character": v["character"][:120],
+    queue.append({"id": vid, "title": p["title"], "caption": p["caption"] + ("\n\nFootage via Pexels / Pixabay" if stock else ""), "hashtags": p.get("hashtags", []), "character": v["character"][:120],
         "seconds": round(dur(out)), "video_url": f"https://raw.githubusercontent.com/{REPO}/main/{out}",
         "created": datetime.datetime.now(datetime.UTC).isoformat(), "status": "ready"})
     made.append(p["title"])
-
-# ---- FREE tools on Hugging Face Spaces (free GPU; a small daily quota applies). Everything falls back if a tool fails. ----
+ # ---- FREE tools on Hugging Face Spaces (free GPU; a small daily quota applies). Everything falls back if a tool fails. ----
 HF_TOKENS = [t for t in re.split(r"[,\s]+", os.environ.get("HF_TOKEN") or "") if t]   # one or more tokens, separated by commas
 tok_i = 0
 HF = bool(HF_TOKENS)
@@ -305,113 +304,159 @@ def transcribe(path):
     beats[0]["start"] = 0.0; beats[-1]["end"] = d
     vindex[key] = {"gender": out.get("gender", ""), "beats": beats, "dur": d, "text": " ".join(b["text"] for b in beats)}
     return vindex[key]
+ # ---- Pixabay: a second free source of stock footage (used after Pexels, or alone if there is no Pexels key) ----
+PIX = os.environ.get("PIXABAY_API_KEY")
+PEX_KEY = PEX
+_pexels_only = pexels_clip
 
-def pick_voices(n):
-    files = [f for f in Path("voices").rglob("*") if f.suffix.low]
-    files = [f for f in Path("voices").rglob("*") if f.suffix.lower() in VOICE_EXT]
+def pixabay_clip(query, fallback, used, out):
+    for q in dict.fromkeys([query, " ".join(query.split()[:2]), " ".join(fallback.split()[:3])]):
+        try:
+            r = requests.get("https://pixabay.com/api/videos/", params={"key": PIX, "q": q, "per_page": 20, "safesearch": "true"}, timeout=60)
+            r.raise_for_status()
+            def tall(h):
+                m = (h.get("videos") or {}).get("medium") or {}
+                return 0 if m.get("height", 0) >= m.get("width", 1) else 1
+            for hit in sorted(r.json().get("hits", []), key=tall):
+                if ("px", hit["id"]) in used: continue
+                vs = hit.get("videos") or {}
+                f = next((vs[k] for k in ("medium", "small", "large") if vs.get(k) and vs[k].get("url")), None)
+                if not f: continue
+                data = requests.get(f["url"], timeout=180); data.raise_for_status()
+                Path(out).write_bytes(data.content); used.add(("px", hit["id"])); return
+        except Exception as e: print("pixabay retry:", e)
+    raise RuntimeError(f"no real footage found for '{query}'")
+
+def pexels_clip(query, fallback, used, out):   # same name as before, so nothing else changes: Pexels first, then Pixabay
+    err = None
+    if PEX_KEY:
+        try: return _pexels_only(query, fallback, used, out)
+        except Exception as e: err = e
+    if PIX:
+        try: return pixabay_clip(query, fallback, used, out)
+        except Exception as e: err = e
+    raise err or RuntimeError("no stock footage key is set")
+PEX = PEX or PIX   # makes the existing "if PEX:" fallbacks switch on with either key
+
+# ---- Pixabay photos: used after Pexels (or alone) when a still image is needed ----
+_pexels_photo_only = pexels_photo
+
+def pixabay_photo(query, out):
+    r = requests.get("https://pixabay.com/api/", params={"key": PIX, "q": query, "image_type": "photo", "orientation": "vertical", "per_page": 20, "safesearch": "true"}, timeout=60); r.raise_for_status()
+    hits = r.json().get("hits") or []
+    if not hits: raise RuntimeError("no photo found")
+    d = requests.get(random.choice(hits)["largeImageURL"], timeout=60); d.raise_for_status(); Path(out).write_bytes(d.content)
+
+def pexels_photo(query, out):   # same name as before: Pexels first, then Pixabay
+    err = None
+    if PEX_KEY:
+        try: return _pexels_photo_only(query, out)
+        except Exception as e: err = e
+    if PIX:
+        try: return pixabay_photo(query, out)
+        except Exception as e: err = e
+    raise err or RuntimeError("no stock photo key is set")
+
+def pick_voices(n=6):
+    global vused
+    if not Path("voices").exists(): return []
+    files = sorted(f for f in Path("voices").rglob("*") if f.suffix.lower() in VOICE_EXT)
     fresh = [f for f in files if f.as_posix() not in vused]
     if files and not fresh:
-        vused.clear(); fresh = list(files)
+        vused = []; fresh = files; notes.append("all voiceovers were used once, starting the list again")
     random.shuffle(fresh); out = []
     for f in fresh:
         if len(out) >= n: break
-        try: out.append({"file": f, **transcribe(f)})
-        except Exception as e: notes.append(f"voice {f.name} skipped: {str(e)[:100]}")
-    if Path("voices").exists(): vindex_f.write_text(json.dumps(vindex, indent=1))
+        try: out.append((f, transcribe(f)))
+        except Exception as e: notes.append(f"could not listen to {f.name}: {str(e)[:100]}")
     return out
 
-# ---- The team's day ----
-MAX_VIDEOS = int(os.environ.get("MAX_VIDEOS") or 1)
-TTS_VOICE = os.environ.get("VOICE") or "en-NG-EzinneNeural"
+# ---- The run ----
+VOICE = os.environ.get("VOICE") or "en-NG-EzinneNeural"; MALE = "en-NG-AbeoNeural"
+MAXV = int(os.environ.get("MAX_VIDEOS") or 1)
+mode = os.environ.get("TEAM_MODE") or ("hf" if HF else ("stock" if PEX else "stills"))
+cands, used_now = [], []
 
 def fit(lst, n, default=""):
-    lst = list(lst or [])
-    return (lst + [default] * n)[:n]
+    lst = list(lst) if isinstance(lst, list) and lst else [default]
+    while len(lst) < n: lst.append(lst[-1])
+    return lst[:n]
 
-def why(e):
-    s = f"{type(e).__name__}: {str(e)[:160]}"
-    err = getattr(e, "stderr", None)
-    if err: s += " | " + err.decode(errors="ignore")[-200:]
-    return s
+def caption_png(text, path):
+    caption_on(Image.new("RGBA", (W, H), (0, 0, 0, 0)), text).save(path)
 
-mode = "hf" if HF else ("stock" if PEX else "stills")
-cands = []
+def vdesc(f, info):
+    return f"- {f.as_posix()} ({info.get('gender', '?')}, {round(info['dur'])}s): " + " | ".join(f"{k + 1}) {b['text'][:90]}" for k, b in enumerate(info["beats"]))
+
+def build_video(i, p):
+    tmp = Path(tempfile.mkdtemp())
+    p["title"] = str(p.get("title") or f"Video {i + 1}"); p["caption"] = str(p.get("caption") or p["title"])
+    h = p.get("hashtags") or []; p["hashtags"] = h.split() if isinstance(h, str) else [str(x) for x in h]
+    scenes = [s for s in (p.get("scenes") or []) if isinstance(s, dict)]
+    if not scenes: raise RuntimeError("Cole gave no scenes")
+    vpath, vinfo, vf = None, None, str(p.get("voice_file") or "")
+    for f, info in cands:
+        if vf and (f.as_posix() == vf or f.name == Path(vf).name) and f not in used_now: vpath, vinfo = f, info
+    n = len(vinfo["beats"]) if vinfo else len(scenes)
+    scenes = fit(scenes, n, {})
+    v = ask("Vera", f"Create a NEW character and a setting for the video '{p['title']}'. The same character appears in every image. Give exactly {n} items in each list, one per scene. Scenes: " + json.dumps([s.get("on_screen") or s.get("narration") for s in scenes]),
+            'Fields: "character" (short look), "setting" (short), "image_prompts" (list, vertical 9:16 realistic photo, same character each time), "motion_prompts" (list, short movement), "search_queries" (list of 2-3 word stock footage searches).')
+    v["character"] = str(v.get("character") or "character"); v["setting"] = str(v.get("setting") or "city street")
+    prompts = fit(v.get("image_prompts"), n, v["setting"])
+    v["motion_prompts"] = fit(v.get("motion_prompts"), n, "gentle camera motion")
+    v["search_queries"] = fit(v.get("search_queries"), n, v["setting"])
+    kai = ask("Kai", "Decide the background music for this video: a short style description, or 'none'.", 'Field: "music" (text).')
+    imgs, used = [], set()
+    for k in range(n):
+        if mode == "stock":
+            sv = tmp / f"s{k}.mp4"; pexels_clip(v["search_queries"][k], v["setting"], used, str(sv)); imgs.append(sv)
+        else:
+            ip = tmp / f"i{k}.png"
+            if mode == "hf": imgs.append(ip if hf_image_for(prompts[k], v["search_queries"][k], ip) else None)
+            else: get_image(prompts[k], random.randint(1, 99999)).save(ip); imgs.append(ip)
+    clips = []
+    for k in range(n):
+        sc = scenes[k]; capp = tmp / f"c{k}.png"; caption_png(str(sc.get("on_screen") or ""), capp); cp = tmp / f"p{k}.mp4"
+        if vinfo:
+            b = vinfo["beats"]; end = b[k + 1]["start"] if k + 1 < n else vinfo["dur"]; need = max(0.5, end - b[k]["start"])
+            overlay_silent(make_src(mode, imgs, k, need, k, v, prompts, tmp), capp, need, cp)
+        else:
+            ap = tmp / f"a{k}.mp3"; vo = MALE if str(p.get("tts_gender")).lower().startswith("m") else VOICE
+            asyncio.run(tts(str(sc.get("narration") or sc.get("on_screen") or "."), ap, vo))
+            overlay_clip(make_src(mode, imgs, k, dur(str(ap)) + 0.3, k, v, prompts, tmp), capp, ap, cp)
+        clips.append(cp)
+    finalize(i, p, v, tmp, clips, mode == "stock", get_music(kai.get("music")), vpath)
+    if vpath: used_now.append(vpath); vused.append(vpath.as_posix())
 try:
-    cands = pick_voices(MAX_VIDEOS * 2)
-    vtxt = "\n".join(f"- {c['file'].as_posix()} ({c['gender']}, {round(c['dur'])}s): {c['text'][:200]}" for c in cands) or "(none: use text-to-speech)"
-    maya = ask("Maya", "Write today's marketing strategy. Decide how many videos to make (1 to %d). JSON: {\"say\":\"...\",\"strategy\":\"...\",\"videos\":1,\"instructions_for_cole\":\"...\"}" % MAX_VIDEOS)
-    n = max(1, min(MAX_VIDEOS, int(maya.get("videos") or 1)))
-    cole = ask("Cole", "Plan exactly %d video(s) of 30 to 45 seconds. If a recorded voiceover fits, put its file path in voice_file (each file can be used once); otherwise leave voice_file empty and write the narration yourself. JSON: {\"say\":\"...\",\"videos\":[{\"title\":\"...\",\"caption\":\"...\",\"hashtags\":[\"#tag\"],\"voice_file\":\"\",\"scenes\":[{\"narration\":\"words spoken (empty if a recording is used)\",\"caption\":\"short on-screen text\",\"shot\":\"what we see\"}]}]}" % n,
-               "STRATEGY FROM MAYA:\n" + str(maya.get("strategy", "")) + "\n" + str(maya.get("instructions_for_cole", "")) + "\n\nRECORDED VOICEOVERS AVAILABLE:\n" + vtxt)
-    plans = (cole.get("videos") or [])[:n]
-    if not plans: raise RuntimeError("Cole made no video plans")
-    used_voice = set()
-    for k, p in enumerate(plans):
-        title = str(p.get("title") or f"video {k + 1}")
-        try:
-            p["title"] = title; p["caption"] = str(p.get("caption") or title)
-            vf = str(p.get("voice_file") or "").strip()
-            entry = next((c for c in cands if c["file"].as_posix() == vf and vf not in used_voice), None)
-            scenes = p.get("scenes") or [{"narration": "", "caption": title, "shot": "real estate"}]
-            beats = entry["beats"] if entry else None
-            nsc = min(8, len(beats) if entry else len(scenes))
-            if entry: used_voice.add(vf)
-            narr = fit([s.get("narration") or s.get("caption") or "" for s in scenes], nsc)
-            if not entry and not any(narr): raise RuntimeError("no narration and no recording")
-            caps = fit([s.get("caption", "") for s in scenes], nsc)
-            vera = ask("Vera", "Create a NEW character and setting for the video '%s' (the character appears in every shot). Give exactly %d items in each list, one per scene: image_prompts (vertical 9:16 photo style, same character every time), search_queries (2 to 3 words for real stock footage), motion_prompts (short camera or movement description). Scenes: %s. JSON: {\"say\":\"...\",\"character\":\"...\",\"setting\":\"...\",\"image_prompts\":[],\"search_queries\":[],\"motion_prompts\":[]}" % (title, nsc, json.dumps([s.get("shot", "") for s in scenes])))
-            v = dict(vera); v["character"] = str(v.get("character", "")); v["setting"] = str(v.get("setting") or "real estate")
-            v["search_queries"] = fit(v.get("search_queries"), nsc, v["setting"]); v["motion_prompts"] = fit(v.get("motion_prompts"), nsc)
-            prompts = [f"{v['character']}, {x or v['setting']}, vertical photo" for x in fit(v.get("image_prompts"), nsc)]
-            kai = ask("Kai", "Choose the background music style for the video '%s' (a few words, or \"none\"). JSON: {\"say\":\"...\",\"music\":\"...\"}" % title)
-            tmp = Path(tempfile.mkdtemp()); imgs = []; used = set(); clips = []
-            for j in range(nsc):
-                q = v["search_queries"][j]
-                if mode == "stock":
-                    o = tmp / f"s{j}.mp4"; pexels_clip(q, v["setting"], used, str(o)); imgs.append(o)
-                elif mode == "hf":
-                    o = tmp / f"i{j}.png"; imgs.append(o if hf_image_for(prompts[j], q, str(o)) else None)
-                else:
-                    o = tmp / f"i{j}.png"; get_image(prompts[j], random.randint(1, 99999)).save(o); imgs.append(o)
-            for j in range(nsc):
-                ctext = caps[j] or (beats[j]["text"][:60] if entry else "")
-                if entry:
-                    need = max(1.5, beats[j]["end"] - beats[j]["start"])
-                else:
-                    ap = tmp / f"a{j}.mp3"; asyncio.run(tts(narr[j], str(ap), TTS_VOICE)); need = dur(str(ap)) + 0.3
-                src = make_src(mode, imgs, j, need, j, v, prompts, tmp)
-                capp = tmp / f"c{j}.png"; im = Image.new("RGBA", (W, H), (0, 0, 0, 0)); caption_on(im, ctext); im.save(capp)
-                cp = tmp / f"c{j}.mp4"
-                if entry: overlay_silent(src, capp, need, cp)
-                else: overlay_clip(src, capp, ap, cp)
-                clips.append(cp)
-            music = get_music(str(kai.get("music") or "none"))
-            finalize(k, p, v, tmp, clips, mode == "stock", music, entry["file"] if entry else None)
-            if entry: vused.append(vf)
-            shutil.rmtree(tmp, ignore_errors=True)
+    maya = ask("Maya", f"Write today's strategy and decide how many videos to make (between 1 and {MAXV}). Instruct Cole clearly.",
+               'Fields: "strategy" (text), "count" (number), "instructions_for_cole" (text).')
+    try: count = max(1, min(MAXV, int(maya.get("count") or 1)))
+    except Exception: count = 1
+    cands = pick_voices()
+    vtxt = "\n".join(vdesc(f, info) for f, info in cands) or "(none: use text-to-speech)"
+    cole = ask("Cole", f"Plan {count} video(s). Each needs a title, caption, hashtags and scenes. If a recorded voiceover below fits, set voice_file to its path and give EXACTLY one scene per beat, in order (leave narration empty). Use a different voiceover for each video. If none is available or fits, leave voice_file empty, set tts_gender to female or male, and write 3 to 6 scenes with narration (5-8 seconds each) and on_screen text.",
+               f"MAYA'S STRATEGY: {maya.get('strategy', '')}\nMAYA'S INSTRUCTIONS: {maya.get('instructions_for_cole', '')}\n\nOWNER'S RECORDED VOICEOVERS (beats numbered):\n{vtxt}\n\n"
+               'Field: "videos" (list of objects with "title","caption","hashtags" (list),"voice_file","tts_gender","scenes" (list of objects with "narration","on_screen")).')
+    plans = [x for x in (cole.get("videos") or []) if isinstance(x, dict)][:count]
+    if not plans: raise RuntimeError("Cole gave no video plans")
+    for i, p in enumerate(plans):
+        try: build_video(i, p)
         except Exception as e:
-            failed.append(f"{title}: {why(e)}"); print("video failed:", why(e))
+            failed.append(f"{p.get('title', 'video ' + str(i + 1))}: {type(e).__name__}: {str(e)[:200]}"); print("video failed:", e)
 except Exception as e:
-    crash = why(e); print("run stopped:", crash)
+    crash = f"{type(e).__name__}: {str(e)[:300]}"; print("run stopped:", crash)
 
-# ---- Penny reports ----
-facts = f"Videos made: {made}\nFailed: {failed}\nRun stopped early: {crash}\nNotes: {notes}"
-report = ""
-try:
-    pen = ask("Penny", "Write a short, honest report to the owner about today. JSON: {\"say\":\"...\",\"report\":\"markdown text\"}", "FACTS:\n" + facts)
-    report = str(pen.get("report") or "")
-except Exception as e: print("Penny could not write:", e)
-if not report: report = "# Report\n\n" + facts
-status = "SUCCESS" if made and not failed and not crash else ("PARTLY OK" if made else "FAILED")
-lines = [f"Status: {status}", f"Videos ready: {len(made)}"]
-if crash: lines.append("Run stopped early: " + crash)
-for f in failed: lines.append("Failed: " + f)
-lines.append(f"Tools: mode={mode}; HF tokens={len(HF_TOKENS)}; Pexels={'yes' if PEX else 'no'}; voices found={len(cands)}; music space={'yes' if HF_MUS else 'no'}")
-for nt in notes: lines.append("Note: " + nt)
-Path(f"reports/{today}.md").write_text(report)
-Path(f"reports/{today}-status.md").write_text("\n".join(lines))
-Path(f"chat/{today}.md").write_text("\n\n".join(f"**{a}:** {b}" for a, b in chat))
+status = "SUCCESS" if (made and not failed and not crash) else ("PARTLY OK" if made else "FAILED")
+facts = f"Videos ready: {len(made)} {made}. Failed: {failed}. Stopped early: {crash}. Notes: {notes}"
+report = None
+if not crash:
+    try: report = ask("Penny", "Write a short, honest report to the owner: what was done, what is ready, what went wrong.", f"FACTS (true, do not contradict):\n{facts}\n\n" + 'Field: "report" (text).').get("report")
+    except Exception as e: notes.append("Penny could not write: " + str(e)[:100])
+Path(f"reports/{today}.md").write_text(f"# Team report {today} (UTC)\n\n" + (report or f"Status: {status}\n{facts}") + "\n")
+tools = f"Tools: mode={mode}; voices={'your recordings' if used_now else 'text-to-speech'}; hf_tokens={len(HF_TOKENS)}; ai_clips={ai_clips}"
+st = [f"Status: {status}", f"Videos ready: {len(made)}"] + [f"Failed: {x}" for x in failed] + ([f"Run stopped early: {crash}"] if crash else []) + [tools] + [f"Note: {x}" for x in notes]
+Path(f"reports/{today}-status.md").write_text("\n".join(st) + "\n")
+Path(f"chat/{today}.md").write_text("\n\n".join(f"**{n}:** {t}" for n, t in chat) + "\n")
 qf.write_text(json.dumps(queue, indent=2))
-vused_f.write_text(json.dumps(vused))
-notify("Team finished", f"{status}: {len(made)} video(s) ready.")
-print("\n".join(lines))
+vused_f.write_text(json.dumps(vused)); vindex_f.parent.mkdir(exist_ok=True); vindex_f.write_text(json.dumps(vindex, indent=1))
+notify(f"Team finished: {status}", f"{len(made)} video(s) ready. " + (f"Stopped: {crash}" if crash else "Open Team HQ to see them."))
